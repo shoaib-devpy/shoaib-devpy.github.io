@@ -1,0 +1,4 @@
+# Private source files: never publish
+*.pdf
+__pycache__/
+.claude/
