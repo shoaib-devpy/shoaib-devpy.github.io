@@ -1,5 +1,7 @@
 # Shoaib Hayat portfolio
 
+Live site: https://shoaib-devpy.github.io/
+
 Run `python3 build.py` to regenerate pages and `python3 -m http.server 8000 --directory dist` to preview them. Edit `papers.json` for the bibliography, `build.py` for profile and research copy, and `dist/style.css` for design. The site uses relative URLs and can be served from a domain root or a repository subpath.
 
 ## Deployment
