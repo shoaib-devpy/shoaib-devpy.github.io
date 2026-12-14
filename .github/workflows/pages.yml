@@ -4,11 +4,11 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "0 3 * * *"   # daily, refreshes the GitHub contribution count
+    - cron: "0 3 * * *"   # daily, refreshes the GitHub contribution count and Google Scholar citations
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # lets the build save new Scholar figures to scholar.json
   pages: write
   id-token: write
 
@@ -28,6 +28,18 @@ jobs:
         with:
           python-version: "3.12"
       - run: python build.py
+      - name: Save new Google Scholar figures
+        # Keeps the last good figures in the repository, so a day when Scholar
+        # blocks the request still shows recent numbers. Pushes made with the
+        # workflow token do not start another run.
+        run: |
+          if ! git diff --quiet -- scholar.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+            git add scholar.json
+            git commit -m "Update Google Scholar citation figures"
+            git push || echo "Could not save scholar.json; the site still deploys with the new figures."
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

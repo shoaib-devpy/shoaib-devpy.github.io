@@ -15,8 +15,8 @@
     // figure at least as large.
     const builtIn = Number(count.textContent.replace(/\D/g, ""));
     if (typeof total !== "number" || total < builtIn) return;
-    count.textContent = `${total.toLocaleString("en-US")} contributions`;
-    period.textContent = "in the last 12 months";
+    count.textContent = total.toLocaleString("en-US");
+    period.textContent = "contributions in the last 12 months";
   } catch {
     // Keep the built-in figure if the service cannot be reached.
   }

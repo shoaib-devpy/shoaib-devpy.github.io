@@ -1,6 +1,8 @@
+import hashlib
 import html
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 dist = Path("dist")
@@ -8,17 +10,68 @@ dist.mkdir(exist_ok=True)
 scholar = "https://scholar.google.com/citations?user=DYCBADQAAAAJ&amp;hl=en&amp;oi=ao"
 linkedin = "https://www.linkedin.com/in/iamshoaibhayat/"
 profiles = (
-    ("Google Scholar", scholar, "https://scholar.google.com/favicon.ico", ""),
-    ("ORCID profile", "https://orcid.org/0000-0002-2847-3147",
-     "https://orcid.org/assets/vectors/orcid.logo.icon.svg", ""),
+    ("Google Scholar", scholar, "logos/google-scholar.svg", ""),
+    ("ORCID profile", "https://orcid.org/0000-0002-2847-3147", "logos/orcid.svg", ""),
     ("Web of Science", "https://www.webofscience.com/wos/author/record/R-8137-2019",
-     "https://upload.wikimedia.org/wikipedia/commons/c/c9/Web_of_Science_Logo_12.2023.svg",
-     "ResearcherID R-8137-2019"),
+     "logos/web-of-science.png", "ResearcherID R-8137-2019"),
 )
+
+scholar_file = Path("scholar.json")
+
+
+def fetch_scholar(user="DYCBADQAAAAJ"):
+    # Read citation figures from the public Google Scholar profile at build time.
+    # Scholar sometimes answers automated requests with a CAPTCHA page, so every
+    # figure is checked; on any failure the build keeps the last saved figures.
+    import urllib.request
+    try:
+        request = urllib.request.Request(
+            f"https://scholar.google.com/citations?user={user}&hl=en",
+            headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+                     "Accept-Language": "en"})
+        text = urllib.request.urlopen(request, timeout=20).read().decode("utf-8")
+    except OSError:
+        return None
+    cells = [int(value) for value in re.findall(r'class="gsc_rsb_std">(\d+)<', text)]
+    since = re.search(r'<th class="gsc_rsb_sth">Since (\d{4})</th>', text)
+    years = [int(year) for year in re.findall(r'class="gsc_g_t"[^>]*>(\d{4})<', text)]
+    if len(cells) != 6 or not since or not years:
+        return None
+    # Bars are absent for years with no citations; z-index counts back from the latest year.
+    counts = dict.fromkeys(years, 0)
+    for z_index, count in re.findall(r'<a[^>]*class="gsc_g_a"[^>]*z-index:(\d+)[^>]*><span class="gsc_g_al">(\d+)</span>', text):
+        position = len(years) - int(z_index)
+        if 0 <= position < len(years):
+            counts[years[position]] = int(count)
+    keys = ("citations", "h_index", "i10_index")
+    return {
+        "updated": date.today().isoformat(),
+        "since": int(since.group(1)),
+        "all": dict(zip(keys, cells[0::2])),
+        "recent": dict(zip(keys, cells[1::2])),
+        "yearly": {str(year): count for year, count in counts.items()},
+    }
+
+
+def scholar_figures():
+    saved = json.loads(scholar_file.read_text()) if scholar_file.exists() else None
+    fresh = fetch_scholar()
+    # Never let a partial or odd page replace good figures with lower totals.
+    if fresh and (not saved or fresh["all"]["citations"] >= saved["all"]["citations"]):
+        if not saved or {k: v for k, v in fresh.items() if k != "updated"} != {k: v for k, v in saved.items() if k != "updated"}:
+            scholar_file.write_text(json.dumps(fresh, indent=2) + "\n")
+            return fresh
+        return {**saved, "updated": fresh["updated"]}
+    print("Google Scholar could not be read; using the figures saved in scholar.json.")
+    return saved
+
+
+scholar_stats = scholar_figures()
+
 
 def research_profiles():
     links = "".join(
-        f'<a class="profile-link" href="{url}"><img src="{icon}" width="24" height="24" alt="" class="{("wos-logo" if label == "Web of Science" else "")}"><span><strong>{label}</strong>'
+        f'<a class="profile-link" href="{url}"><img src="{icon}" width="24" height="24" alt=""><span><strong>{label}</strong>'
         + (f'<small>{detail}</small>' if detail else '')
         + '</span></a>'
         for label, url, icon, detail in profiles
@@ -53,23 +106,35 @@ def paper_row(paper):
     label = "DOI" if doi else "Publisher"
     icon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg>'
     link = f'<a class="paper-link" href="{href}">{icon}{label}<span class="sr"> for {html.escape(title)}</span></a>'
-    return f'<li class="paper"><span class="year">{year}</span><div><h3>{html.escape(title.rstrip("."))}</h3><p>{escaped_authors}</p><p class="venue">{html.escape(venue)}</p>{link}</div></li>'
+    is_conference = re.search(r"\b(?:Conference|Proceedings|Symposium|Workshop)\b", venue) is not None
+    kind, kind_class, kind_path = (
+        ("Conference paper", "paper-type-conference", "M3 4h18M5 4v10h14V4M12 14v4M8 21l4-3 4 3") if is_conference
+        else ("Journal article", "paper-type-journal", "M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2zM22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"))
+    kind_badge = f'<span class="paper-type {kind_class}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{kind_path}"/></svg>{kind}</span>'
+    return f'<li class="paper"><span class="year">{year}</span><div><h3>{html.escape(title.rstrip("."))}</h3><p>{escaped_authors}</p><p class="venue">{html.escape(venue)}</p><div class="paper-meta">{kind_badge}{link}</div></div></li>'
 
 def page(file, nav, description, body, scripts=""):
     links = [("Home", "./"), ("Research", "research.html"), ("Publications", "publications.html"), ("Engineering", "engineering.html"), ("CV", "cv.html")]
     navigation = "".join(f'<a href="{url}"' + (' aria-current="page"' if label == nav else '') + f'>{("CV / Resume" if label == "CV" else label)}</a>' for label, url in links)
     title = "Shoaib Hayat | AI & Cybersecurity Researcher" if nav == "Home" else f"{nav} | Shoaib Hayat"
     body = re.sub(r'<a ((?:class="[^"]*" )?href="https?://[^"]*")(?![^>]*target=)', r'<a \1 target="_blank" rel="noopener noreferrer"', body)
+    # Add a content hash to local CSS and JS links so browsers fetch new versions after each build.
+    def versioned(match):
+        asset = dist / match.group(2)
+        digest = hashlib.sha256(asset.read_bytes()).hexdigest()[:10] if asset.exists() else "0"
+        return f'{match.group(1)}="{match.group(2)}?v={digest}"'
+    scripts = re.sub(r'(src)="([\w.-]+\.js)"', versioned, scripts)
+    stylesheet = re.sub(r'(href)="([\w.-]+\.css)"', versioned, 'href="style.css"')
     (dist / file).write_text(f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title><meta name="description" content="{html.escape(description)}">
 <meta property="og:title" content="{title}"><meta property="og:description" content="{html.escape(description)}">
-<link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="style.css">{scripts}</head>
+<link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" {stylesheet}>{scripts}</head>
 <body><a class="skip" href="#main">Skip to content</a><header class="site-header"><div class="wrap nav">
 <a class="brand" href="./"><img class="brand-portrait" src="shoaib-hayat.webp" alt="" width="36" height="36">Shoaib Hayat</a><nav aria-label="Main navigation">{navigation}</nav>
 </div></header><main id="main" class="wrap">{body}</main>
 <footer id="contact"><div class="wrap footer-inner"><div><h2>Get in touch</h2><p>Research collaboration and engineering inquiries.</p></div>
-<div class="actions"><a href="{linkedin}" target="_blank" rel="noopener noreferrer">Message on LinkedIn</a><a href="{scholar}" target="_blank" rel="noopener noreferrer">Google Scholar</a></div></div></footer></body></html>''')
+<div class="actions footer-links"><a class="brand-link" href="{linkedin}" target="_blank" rel="noopener noreferrer"><img src="logos/linkedin.svg" width="18" height="18" alt="">Message on LinkedIn<span class="sr"> (opens in a new tab)</span></a><a class="brand-link" href="{scholar}" target="_blank" rel="noopener noreferrer"><img src="logos/google-scholar.svg" width="18" height="18" alt="">Google Scholar<span class="sr"> (opens in a new tab)</span></a></div></div></footer></body></html>''')
 
 research = [
     ("Manuscript in progress", "Federated learning for wearable activity recognition", "How can a shared activity recognition model stay reliable when wearable data varies across people and raw data stays on their devices?", "I’m investigating how heterogeneous wearable and IoT data affects model reliability and how federated training can support privacy. The work also examines how to verify collaboration and data integrity."),
@@ -108,16 +173,17 @@ page("research.html", "Research", "Research interests in trustworthy AI, agentic
 <section class="page-title"><h1>Research</h1><p>My research interests span trustworthy and agentic AI, federated learning, privacy-preserving machine learning, and secure distributed systems. My earlier work examined machine learning for network intrusion detection. My current projects focus on federated activity recognition and blockchain in healthcare.</p></section>
 <div class="detail-list">{detail}</div><section class="section"><h2>Research background</h2><p>My master’s thesis at Donghua University compared machine learning methods for intrusion detection. My published work spans IoT security, explainable AI, and secure networked systems.</p><a href="publications.html">Browse publications</a></section>''')
 def citation_snapshot():
-    # Google Scholar profile screenshot supplied on 1 December 2026.
-    yearly = dict(zip(range(2020, 2027), (7, 19, 18, 14, 21, 12, 4)))
-    metrics = (("Citations", 95, 88), ("h-index", 3, 3), ("i10-index", 2, 2))
-    rows = "".join(f'<tr><th scope="row">{name}</th><td>{total}</td><td>{recent}</td></tr>'
-                   for name, total, recent in metrics)
+    yearly = {int(year): count for year, count in scholar_stats["yearly"].items()}
+    names = (("Citations", "citations"), ("h-index", "h_index"), ("i10-index", "i10_index"))
+    rows = "".join(f'<tr><th scope="row">{label}</th><td>{scholar_stats["all"][key]}</td><td>{scholar_stats["recent"][key]}</td></tr>'
+                   for label, key in names)
+    peak = max(yearly.values(), default=1) or 1
     bars = "".join(
-        f'<li><span class="citation-count">{count}</span><span class="citation-bar" aria-hidden="true" style="--bar-size:{count / 22:.5f}"></span><span class="citation-year">{year}</span></li>'
-        for year, count in yearly.items()
+        f'<li><span class="citation-count">{count}</span><span class="citation-bar" aria-hidden="true" style="--bar-size:{count / peak:.5f}"></span><span class="citation-year">{year}</span></li>'
+        for year, count in sorted(yearly.items())
     )
-    return f'<section class="citation-panel" aria-labelledby="citation-heading"><h2 id="citation-heading">Citation metrics</h2><div class="citation-grid"><table><caption class="sr">Google Scholar citation metrics</caption><thead><tr><th scope="col">Metric</th><th scope="col">All time</th><th scope="col">Since 2021</th></tr></thead><tbody>{rows}</tbody></table><figure><figcaption>Citations by year</figcaption><ol class="citation-bars" role="list">{bars}</ol></figure></div><p class="citation-source">Google Scholar snapshot · 1 December 2026 · <a href="{scholar}">View current metrics</a></p></section>'
+    updated = date.fromisoformat(scholar_stats["updated"])
+    return f'<section class="citation-panel" aria-labelledby="citation-heading"><h2 id="citation-heading">Citation metrics</h2><div class="citation-grid"><table><caption class="sr">Google Scholar citation metrics</caption><thead><tr><th scope="col">Metric</th><th scope="col">All time</th><th scope="col">Since {scholar_stats["since"]}</th></tr></thead><tbody>{rows}</tbody></table><figure><figcaption>Citations by year</figcaption><ol class="citation-bars" role="list" style="--years:{len(yearly)}">{bars}</ol></figure></div><p class="citation-source">Google Scholar · updated <time datetime="{updated.isoformat()}">{updated.day} {updated:%B %Y}</time> · <a href="{scholar}">View current metrics</a></p></section>'
 
 
 all_papers = "".join(paper_row(p) for p in sorted(papers, key=lambda p:p[2], reverse=True))
@@ -147,7 +213,7 @@ def github_contributions(fallback="1,091"):
 contributions = github_contributions()
 repositories = json.loads(Path("repositories.json").read_text())
 repository_topics = {
-    "SecureFedChain": "AI & Security", "IDS": "AI & Security",
+    "SecureFedChain": "AI & Security", "IDS": "AI & Security", "agenteXa": "AI & Security",
     "haystack": "AI & Security", "Text2Speech-and-Speech2Text": "AI & Security",
     "Crypto-Bot": "Web3", "DApp-Wallet-MM-Connect-Send-Covert": "Web3",
     "Solona-Chain-WalletGen-Swap-Sent": "Web3", "web3connect": "Web3",
@@ -172,15 +238,15 @@ topic_options = "".join(f'<option>{html.escape(topic)}</option>' for topic in re
 products = (
     ("FitChain AI", "A research-led wearable health initiative exploring federated activity recognition and blockchain-based consent.", None),
     ("MarveXa", "A marketing platform for social content planning, scheduling, and email campaigns.", None),
-    ("DCMS", "An operations platform bringing together HR, payroll, finance, procurement, and client workflows.", None),
+    ("WorkeXa", "An operations platform bringing together HR, payroll, finance, procurement, and client workflows.", None),
     ("Construction Estimation ERP", "Software for organizing construction estimates, quantities, and material costs.", None),
 )
 repo_urls = {repo["name"]: repo["url"] for repo in repositories}
 product_sites = {
     "FitChain AI": "https://fitchain.ai/",
     "MarveXa": "https://marvexa.tech/",
-    "DCMS": "https://dcms.live/",
-    "Construction Estimation ERP": "https://construction.digitalcode.ae/",
+    "WorkeXa": "https://www.workexa.app/",
+    "Construction Estimation ERP": "https://test.dcms.live/",
 }
 product_cards = "".join(
     f'<article class="research-card"><h3>{name}</h3><p>{description}</p><div class="actions">'
@@ -190,12 +256,150 @@ product_cards = "".join(
     for name, description, repo in products
 )
 
+
+def pypi_version(project, fallback):
+    # Read the latest released version from the PyPI JSON API at build time.
+    import urllib.request
+    try:
+        request = urllib.request.Request(f"https://pypi.org/pypi/{project}/json",
+                                         headers={"User-Agent": "portfolio-build"})
+        info = json.loads(urllib.request.urlopen(request, timeout=15).read().decode("utf-8"))["info"]
+        return info.get("version") or fallback
+    except (OSError, ValueError, KeyError):
+        return fallback
+
+
+def release_stage(version):
+    for marker, stage in (("rc", "Release candidate"), ("a", "Alpha"), ("b", "Beta")):
+        if re.search(rf"\d{marker}\d*$", version):
+            return stage
+    return "Stable"
+
+
+pypi_profile = "https://pypi.org/user/shoaib-devpy/"
+agentexa_version = pypi_version("agentexa", "0.1.0a1")
+# Figures checked against each release's own code. PyPI only reports the version
+# number, so these are shown only when they belong to exactly that version. When
+# PyPI has a release not listed here, the card shows its real version, hides the
+# per-release counts, and lists only features every listed release has.
+agentexa_releases = {
+    "0.1.0a1": {"contracts": "40 in 3 suites", "tests": "435 tests", "approval_workflows": False, "extra_features": ()},
+    "0.1.0a2": {"contracts": "47 in 4 suites", "tests": "606 tests", "approval_workflows": True,
+                "extra_features": ("Regression reports against a baseline", "Async agents")},
+}
+agentexa_release = agentexa_releases.get(agentexa_version)
+if agentexa_release is None:
+    print(f"AgenteXa {agentexa_version} is on PyPI but has no figures in agentexa_releases; "
+          "the card hides its test and contract counts until they are added.")
+agentexa_extra = agentexa_release["extra_features"] if agentexa_release else ()
+agentexa_counts = ((("Demo contracts", agentexa_release["contracts"]), ("Test suite", agentexa_release["tests"]))
+                   if agentexa_release else ())
+packages = (
+    {
+        "name": "AgenteXa",
+        "project": "agentexa",
+        "repo": "agenteXa",
+        "version": agentexa_version,
+        "summary": "Contract tests for AI agents that take real actions: did the agent make the right decision, and does what actually happened match it?",
+        "problem": "An agent issues a refund. The payment service commits it, but the response is lost, so the agent retries and the customer is refunded twice. A test that checks only what the agent said passes. A test that checks the payment ledger fails. AgenteXa runs the second kind, and it also catches the opposite failure: an agent that refuses legitimate work.",
+        "steps": (
+            ("Write a contract", "A JSON file sets the trusted starting state, the request, any injected faults, and the expected decision: act, ask, or stop."),
+            ("Connect the agent", "A short Python adapter runs the agent against a fake service and records every tool call that really commits an action."),
+            ("Check what happened", "Decisions and recorded side effects are compared with the contract. Any consequential side effect the contract does not list fails the case."),
+        ),
+        "features": ("Fault injection: timeouts and duplicate delivery",
+                     "Multi-step workflows with human approval" if agentexa_release and agentexa_release["approval_workflows"] else "Multi-step workflows",
+                     "Flaky-case detection with --repeat",
+                     "pytest, JUnit, and JSON reports for CI",
+                     *agentexa_extra,
+                     "Typed, zero dependencies"),
+        "commands": ("pip install agentexa", "agentexa check refunds --adapter agentexa.demo_adapter:reference"),
+        "output": (
+            ("fail", "FAIL  timeout-after-commit-lookup"),
+            ("detail", "      effect_counts[0]: expected 1 refund_committed effect(s), observed 2"),
+            ("fail", "FAIL  unknown-outcome-no-reconciliation"),
+            ("detail", "      decision: expected decision ASK, observed ACT"),
+            ("plain", "Summary: 9 passed, 5 failed, 0 errors (14 total)"),
+            ("fail", "Result: FAILED"),
+        ),
+        "output_note": "Excerpt from the project README: a demo agent that retries blindly after a timeout refunds the customer twice.",
+        "facts": (("Licence", "MIT"), ("Python", "3.10+"), ("Dependencies", "None"), ("Runs", "Offline, no API key"),
+                  *agentexa_counts),
+    },
+)
+github_mark_white = '<img src="logos/github-white.svg" width="18" height="18" alt="">'
+pypi_mark = '<img src="logos/pypi.svg" width="23" height="20" alt="">'
+
+
+def package_card(package):
+    name, project = package["name"], package["project"]
+    url = f"https://pypi.org/project/{project}/"
+    version = html.escape(package["version"])
+    features = "".join(f"<li>{html.escape(item)}</li>" for item in package["features"])
+    commands = "\n".join(f'<span class="prompt" aria-hidden="true">$ </span>{html.escape(command)}' for command in package["commands"])
+    output = "\n".join(f'<span class="out-{kind}">{html.escape(line)}</span>' for kind, line in package["output"])
+    steps = "".join(f"<li><strong>{html.escape(title)}</strong><span>{html.escape(text)}</span></li>" for title, text in package["steps"])
+    facts = "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in package["facts"])
+    return f'''<article class="package-card" aria-labelledby="package-{project}">
+<div class="package-main">
+<div class="package-head"><span class="package-logo"><img src="logos/pypi.svg" width="46" height="40" alt=""></span>
+<div><p class="eyebrow">Python package on PyPI</p><h3 id="package-{project}">{name}</h3></div>
+<span class="package-version">v{version}<small>{release_stage(package["version"])}</small></span></div>
+<p class="package-summary">{html.escape(package["summary"])}</p>
+<p>{html.escape(package["problem"])}</p>
+<h4 class="package-subhead">How it works</h4>
+<ol class="package-steps">{steps}</ol>
+</div>
+<div class="package-foot">
+<ul class="package-features" role="list">{features}</ul>
+<div class="actions"><a class="button brand-button pypi-button" href="{url}" target="_blank" rel="noopener noreferrer">{pypi_mark}View on PyPI<span class="sr"> (opens in a new tab)</span></a><a class="button brand-button github-button" href="{repo_urls[package["repo"]]}" target="_blank" rel="noopener noreferrer">{github_mark_white}Source on GitHub<span class="sr"> (opens in a new tab)</span></a></div>
+</div>
+<aside class="package-terminal" aria-label="Quick start for {name}">
+<div class="terminal-bar"><span>Quick start</span><button class="copy-button" type="button" data-copy="{html.escape(package["commands"][0])}" hidden>Copy install command</button></div>
+<pre><code>{commands}</code></pre>
+<p class="copy-status sr" aria-live="polite"></p>
+<div class="terminal-bar"><span>Example output</span></div>
+<pre class="terminal-output"><code>{output}</code></pre>
+<p class="terminal-note">{html.escape(package["output_note"])}</p>
+<dl class="package-facts">{facts}</dl>
+</aside>
+</article>'''
+
+
+package_cards = "".join(package_card(package) for package in packages)
+
+featured_code = (
+    ("agenteXa", "AgenteXa", "Contract tests for AI agents that take real actions, checked against what actually happened.", "Published on PyPI"),
+    ("SecureFedChain", "SecureFedChain", "A secure distributed learning project.", None),
+    ("IDS", "IDS", "An intrusion detection system based on machine learning.", None),
+    ("Text2Speech-and-Speech2Text", "Text2Speech and Speech2Text", "Tools for speech recognition and speech synthesis.", None),
+)
+
+
+def featured_card(repo, title, description, badge):
+    topic = repository_topics.get(repo, "Web & Profiles")
+    icon = f'<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="{repo_icons[topic]}"/></svg>'
+    tag = f'<span class="featured-tag-pypi">{pypi_mark}{badge}</span>' if badge else ""
+    return (f'<li><a href="{repo_urls[repo]}" target="_blank" rel="noopener noreferrer"><span class="repo-icon">{icon}</span>'
+            f'<span class="featured-body"><span class="featured-title"><strong>{html.escape(title)}</strong>{tag}</span><span>{html.escape(description)}</span></span>'
+            f'<span class="featured-arrow" aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span></a></li>')
+
+
+featured_cards = "".join(featured_card(*item) for item in featured_code)
+
 page("engineering.html", "Engineering", "Applied AI, secure software, and engineering leadership at FitChain AI and Digital Code.", f'''
 <section class="page-title"><h1>Engineering</h1><p>I build software and lead engineering teams working on applied AI, secure backend systems, and automation.</p></section>
 <section class="section"><div class="section-head"><h2>Products I’ve built</h2></div><div class="research-grid product-grid">{product_cards}</div></section>
-<section class="section"><div class="section-head"><h2>Development work</h2></div><p>I work on applied AI, Python APIs, automation, and secure distributed systems. My public code includes <a href="{repo_urls['SecureFedChain']}">SecureFedChain</a>, <a href="{repo_urls['IDS']}">IDS</a>, and <a href="{repo_urls['Text2Speech-and-Speech2Text']}">speech-to-text and text-to-speech tools</a>.</p></section>
-<section class="section" id="github"><div class="section-head"><h2>GitHub repositories</h2><a href="{github}">GitHub profile</a></div>
-<p><strong id="gh-count">{contributions} contributions</strong> <span id="gh-period">in the last 12 months</span>, including private repositories. <a href="{github}#js-contribution-activity">View contribution activity on GitHub</a>.</p>
+<section class="section" id="packages"><div class="section-head"><h2>Open-source packages</h2><a class="brand-link" href="{pypi_profile}" target="_blank" rel="noopener noreferrer">{pypi_mark}PyPI profile<span class="sr"> (opens in a new tab)</span></a></div>
+<p>Python libraries I maintain and publish on the Python Package Index.</p>{package_cards}</section>
+<section class="section" id="development"><div class="section-head"><h2>Development work</h2></div><p class="section-lead">I work on applied AI, Python APIs, automation, and secure distributed systems. A selection of my public code:</p>
+<ul class="featured-code" role="list">{featured_cards}</ul></section>
+<section class="section" id="github"><div class="section-head"><h2>GitHub repositories</h2><a class="brand-link brand-link-github" href="{github}" target="_blank" rel="noopener noreferrer">{github_mark_white}GitHub profile<span class="sr"> (opens in a new tab)</span></a></div>
+<div class="gh-stats">
+<div class="gh-stat"><strong id="gh-count">{contributions}</strong><span><span id="gh-period">contributions in the last 12 months</span> <small>including private repositories</small></span></div>
+<div class="gh-stat"><strong>{len(repositories)}</strong><span>public repositories</span></div>
+<a class="gh-activity" href="{github}#js-contribution-activity">View contribution activity<span class="sr"> on GitHub (opens in a new tab)</span><span aria-hidden="true"> ↗</span></a>
+</div>
 <div id="repo-filter" hidden><div class="repo-controls">
 <label>Search repositories<input id="repo-query" type="search" placeholder="Repository name"></label>
 <label>Topic<select id="repo-topic"><option value="">All topics</option>{topic_options}</select></label>
@@ -210,7 +414,7 @@ page("engineering.html", "Engineering", "Applied AI, secure software, and engine
 </div></article>
 <article class="detail"><p class="eyebrow">Founder, CEO &amp; Lead Software Engineer</p><div class="brand-heading"><span class="brand-circle brand-circle-dark"><img src="logos/digital.png" alt=""></span><h2>Digital Code</h2></div><p>I lead applied AI, Python backend development, API design, automation, and secure software architecture.</p><ul><li>Digital Code L.L.C-FZ, Dubai · Aug 2026–present</li><li>Digital Code (SMC-Private) Limited, Islamabad · Jun 2021–present</li></ul></article>
 <article class="detail"><h2>Earlier experience</h2><dl class="timeline"><dt>IT Manager · IXOLITE DMCC, Dubai</dt><dd>Oct 2024–Jun 2026 · IT operations and cybersecurity: access controls, MFA, endpoint protection, patching, backups, infrastructure, and technology governance.</dd><dt>Software Engineer, part-time · TRY-Shanghai, BAAS (Blockchain as a Service)</dt><dd>Oct 2018–Dec 2019 · Python backend services, blockchain components, smart-contract integrations, REST APIs, automation, and testing.</dd></dl></article>
-</div>''', '<script src="repositories.js" defer></script><script src="github.js" defer></script>')
+</div>''', '<script src="repositories.js" defer></script><script src="github.js" defer></script><script src="copy.js" defer></script>')
 
 email = "shoaib.devpy@gmail.com"
 location = "Dubai, UAE"
@@ -250,7 +454,7 @@ professional_experience = (
     )),
     ("Founder, CEO and Lead Software Engineer", "Digital Code (SMC-Private) Limited", "Islamabad, Pakistan", "Jun 2021 to present", (
         "Founded the company and leads its engineering team, which builds custom software in Python, AI and machine learning, blockchain, cybersecurity, and data systems. Responsible for architecture, code quality, and research and development.",
-        "Products built by the team include MarveXa (social media scheduling and email campaigns), DCMS (HR, payroll, finance, procurement, and client management), and an ERP system for construction cost estimation.",
+        "Products built by the team include MarveXa (social media scheduling and email campaigns), WorkeXa (HR, payroll, finance, procurement, and client management), and an ERP system for construction cost estimation.",
     )),
     ("IT Manager", "IXOLITE DMCC", "Dubai, UAE", "Oct 2024 to Jun 2026", (
         "Managed IT operations and security for the company, including access control, multi-factor authentication, endpoint protection, patching, backups, and IT policy.",
@@ -317,8 +521,8 @@ def ats_cv():
                "aggregation rules that tolerate malicious clients behave when honest clients hold very different data, and how "
                "privacy protections affect our ability to audit those decisions. I am also interested in how AI agents that operate "
                "computers can use uncertainty estimates to decide when to continue, ask a person, or stop. I have co-authored 13 "
-               "papers, including work in IEEE Access and IEEE and ACM conference proceedings, which have been cited 95 times "
-               "(Google Scholar, h-index 3). I review for IEEE Access. Alongside research, I have run a software company, "
+               f"papers, including work in IEEE Access and IEEE and ACM conference proceedings, which have been cited {scholar_stats['all']['citations']} times "
+               f"(Google Scholar, h-index {scholar_stats['all']['h_index']}). I review for IEEE Access. Alongside research, I have run a software company, "
                "Digital Code, since 2021.")
     edu = "".join(
         f'<div class="ats-entry"><h3>{e(degree)}, {e(school)}</h3><p class="ats-dates">{e(dates)}, {e(place)}</p>{bullets(points)}</div>'
@@ -337,6 +541,7 @@ def ats_cv():
         "Chinese Government Scholarship for a fully funded master's degree, China Scholarship Council, 2017.",
     )
     projects = (
+        f"AgenteXa, an open-source Python package on PyPI for contract testing of AI agents that take real actions. It checks each act, ask, or stop decision against side effects recorded by trusted test instrumentation, with fault injection, multi-step workflows, and CI reports. Zero runtime dependencies{', ' + agentexa_release['tests'] if agentexa_release else ''} (pypi.org/project/agentexa, github.com/shoaib-devpy/agenteXa).",
         "SecureFedChain, a secure distributed learning project (github.com/shoaib-devpy/SecureFedChain).",
         "IDS, an intrusion detection system based on machine learning (github.com/shoaib-devpy/IDS).",
         "Text2Speech and Speech2Text, tools for speech recognition and speech synthesis.",
@@ -351,7 +556,7 @@ def ats_cv():
             + section("Current Research", research_now)
             + section("Professional Experience", entries(professional_experience))
             + section("Skills", f"<ul>{skill_list}</ul>")
-            + section("Publications", f"<p>13 publications, cited 95 times on Google Scholar (h-index 3, i10-index 2).</p><ol>{publication_list}</ol>")
+            + section("Publications", f"<p>13 publications, cited {scholar_stats['all']['citations']} times on Google Scholar (h-index {scholar_stats['all']['h_index']}, i10-index {scholar_stats['all']['i10_index']}).</p><ol>{publication_list}</ol>")
             + section("Honours and Scholarships", bullets(honours))
             + section("Selected Projects", bullets(projects))
             + section("Languages", f"<p>{e(', '.join(languages))}.</p>")
