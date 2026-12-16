@@ -1,6 +1,7 @@
 import hashlib
 import html
 import json
+import os
 import re
 from datetime import date
 from pathlib import Path
@@ -59,7 +60,10 @@ def scholar_figures():
     # Never let a partial or odd page replace good figures with lower totals.
     if fresh and (not saved or fresh["all"]["citations"] >= saved["all"]["citations"]):
         if not saved or {k: v for k, v in fresh.items() if k != "updated"} != {k: v for k, v in saved.items() if k != "updated"}:
-            scholar_file.write_text(json.dumps(fresh, indent=2) + "\n")
+            # Only the GitHub workflow saves new figures, so a local build never
+            # conflicts with the workflow's daily scholar.json commit.
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                scholar_file.write_text(json.dumps(fresh, indent=2) + "\n")
             return fresh
         return {**saved, "updated": fresh["updated"]}
     print("Google Scholar could not be read; using the figures saved in scholar.json.")
