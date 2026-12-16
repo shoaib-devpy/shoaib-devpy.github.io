@@ -179,3 +179,7 @@ nav a[href="cv.html"][aria-current="page"]{background:var(--accent);border-color
 .out-detail{color:#c9cbee}
 .out-plain{color:#fff}
 .terminal-note{margin:-.6rem 0 1.3rem;font-size:.8rem;color:#bfc0ee;line-height:1.45}
+.product-grid .research-card{display:flex;flex-direction:column}
+.product-grid .research-card>p{margin-bottom:1.1rem}
+.product-grid .research-card .actions{margin-top:auto}
+@media(min-width:521px){.product-grid .research-card:last-child:nth-child(odd){grid-column:1/-1}}

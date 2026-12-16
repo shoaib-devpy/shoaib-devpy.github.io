@@ -238,6 +238,7 @@ topic_options = "".join(f'<option>{html.escape(topic)}</option>' for topic in re
 products = (
     ("FitChain AI", "A research-led wearable health initiative exploring federated activity recognition and blockchain-based consent.", None),
     ("MarveXa", "A marketing platform for social content planning, scheduling, and email campaigns.", None),
+    ("VoiceXa", "A voice assistant that answers customers in Urdu, English, and other languages on a business’s website and phone line, taking orders, bookings, and leads.", None),
     ("WorkeXa", "An operations platform bringing together HR, payroll, finance, procurement, and client workflows.", None),
     ("Construction Estimation ERP", "Software for organizing construction estimates, quantities, and material costs.", None),
 )
@@ -245,6 +246,7 @@ repo_urls = {repo["name"]: repo["url"] for repo in repositories}
 product_sites = {
     "FitChain AI": "https://fitchain.ai/",
     "MarveXa": "https://marvexa.tech/",
+    "VoiceXa": "https://www.voicexa.app/",
     "WorkeXa": "https://www.workexa.app/",
     "Construction Estimation ERP": "https://test.dcms.live/",
 }
@@ -454,7 +456,7 @@ professional_experience = (
     )),
     ("Founder, CEO and Lead Software Engineer", "Digital Code (SMC-Private) Limited", "Islamabad, Pakistan", "Jun 2021 to present", (
         "Founded the company and leads its engineering team, which builds custom software in Python, AI and machine learning, blockchain, cybersecurity, and data systems. Responsible for architecture, code quality, and research and development.",
-        "Products built by the team include MarveXa (social media scheduling and email campaigns), WorkeXa (HR, payroll, finance, procurement, and client management), and an ERP system for construction cost estimation.",
+        "Products built by the team include MarveXa (social media scheduling and email campaigns), VoiceXa (a multilingual voice assistant for business websites and phone lines), WorkeXa (HR, payroll, finance, procurement, and client management), and an ERP system for construction cost estimation.",
     )),
     ("IT Manager", "IXOLITE DMCC", "Dubai, UAE", "Oct 2024 to Jun 2026", (
         "Managed IT operations and security for the company, including access control, multi-factor authentication, endpoint protection, patching, backups, and IT policy.",
